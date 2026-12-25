@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+content="width=device-width, initial-scale=1.0,
+maximum-scale=1.0, user-scalable=no">
+
+<title>Voxel World Online</title>
+
+<style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    overflow: hidden;
+    background: #87ceeb;
+    font-family: Arial, sans-serif;
+    touch-action: none;
+}
+
+canvas {
+    display: block;
+}
+
+#menu {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.65);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    z-index: 10;
+}
+
+h1 {
+    font-size: 42px;
+    text-shadow: 3px 4px #333;
+    margin-bottom: 20px;
+}
+
+button {
+    background: #449c36;
+    color: white;
+    border: 2px solid #fff;
+    border-radius: 12px;
+    padding: 14px 35px;
+    font-size: 20px;
+    cursor: pointer;
+}
+
+#hud {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    color: white;
+    background: #0008;
+    padding: 10px;
+    border-radius: 10px;
+    z-index: 2;
+}
+
+#cross {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%,-50%);
+    color: white;
+    font-size: 28px;
+    pointer-events: none;
+}
+
+#controls {
+    position: fixed;
+    bottom: 20px;
+    left: 15px;
+    display: grid;
+    grid-template-columns: repeat(3,55px);
+    gap: 5px;
+}
+
+#controls button,
+#actions button {
+    padding: 0;
+    width: 55px;
+    height: 55px;
+    background: #2229;
+    font-size: 24px;
+    touch-action: none;
+}
+
+#actions {
+    position: fixed;
+    right: 15px;
+    bottom: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+#hotbar {
+    position: fixed;
+    bottom: 15px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 5px;
+}
+
+.slot {
+    width: 40px;
+    height: 40px;
+    border: 3px solid #777;
+    border-radius: 5px;
+}
+
+.selected {
+    border-color: white;
+}
+
+#chat {
+    position: fixed;
+    top: 65px;
+    left: 12px;
+    color: white;
+    background: #0007;
+    padding: 8px;
+    max-width: 250px;
+    pointer-events: none;
+}
+</style>
+</head>
+
+<body>
+
+<div id="menu">
+    <h1>VOXEL WORLD</h1>
+    <p>Online Multiplayer</p>
+    <br>
+    <button id="play">ИГРАТЬ</button>
+</div>
+
+<div id="hud">Игроков: 1</div>
+<div id="cross">+</div>
+<div id="chat"></div>
+
+<div id="controls">
+    <div></div>
+    <button data-key="w">▲</button>
+    <div></div>
+    <button data-key="a">◀</button>
+    <button data-key="s">▼</button>
+    <button data-key="d">▶</button>
+</div>
+
+<div id="actions">
+    <button id="jump">↑</button>
+    <button id="place">＋</button>
+    <button id="break">−</button>
+</div>
+
+<div id="hotbar"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+const socket = io();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 35, 90);
+
+const camera = new THREE.PerspectiveCamera(
+    75, innerWidth / innerHeight, 0.1, 150
+);
+
+camera.position.set(0, 3, 5);
+camera.rotation.order = "YXZ";
+
+const renderer = new THREE.WebGLRenderer({
+    antialias: true
+});
+
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(30, 50, 20);
+scene.add(sun);
+
+const colors = [
+    0x55aa33,
+    0x86552e,
+    0x888888,
+    0xc99b61,
+    0x347bd1
+];
+
+const materials = colors.map(color =>
+    new THREE.MeshLambertMaterial({color})
+);
+
+const geometry = new THREE.BoxGeometry(1,1,1);
+const world = new Map();
+const remotePlayers = {};
+
+let selected = 0;
+let playing = false;
+let myId = "";
+let yaw = 0;
+let pitch = 0;
+let velocity = 0;
+let grounded = false;
+
+const keys = {};
+
+function key(x,y,z) {
+    return `${x},${y},${z}`;
+}
+
+function addBlock(x,y,z,type=0) {
+    const k = key(x,y,z);
+
+    if(world.has(k)) {
+        scene.remove(world.get(k));
+    }
+
+    const mesh = new THREE.Mesh(
+        geometry,
+        materials[type] || materials[0]
+    );
+
+    mesh.position.set(x,y,z);
+    mesh.userData = {x,y,z,type};
+
+    scene.add(mesh);
+    world.set(k,mesh);
+}
+
+function removeBlock(x,y,z) {
+    const k = key(x,y,z);
+    const block = world.get(k);
+
+    if(block) {
+        scene.remove(block);
+        world.delete(k);
+    }
+}
+
+for(let x=-20;x<=20;x++) {
+    for(let z=-20;z<=20;z++) {
+        addBlock(x,0,z,0);
+        addBlock(x,-1,z,1);
+    }
+}
+
+function createPlayer(id,p) {
+    if(id===myId || remotePlayers[id]) return;
+
+    const mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.7,1.8,0.7),
+        new THREE.MeshLambertMaterial({
+            color: 0x3377ff
+        })
+    );
+
+    mesh.position.set(p.x,p.y-0.8,p.z);
+    scene.add(mesh);
+    remotePlayers[id] = mesh;
+    updateCount();
+}
+
+function updateCount() {
+    document.getElementById("hud").textContent =
+        "Игроков: " +
+        (Object.keys(remotePlayers).length+1);
+}
+
+socket.on("init",data=>{
+    myId=data.id;
+
+    Object.values(data.blocks).forEach(b=>{
+        if(b.deleted) removeBlock(b.x,b.y,b.z);
+        else addBlock(b.x,b.y,b.z,b.type);
+    });
+
+    Object.entries(data.players).forEach(([id,p])=>{
+        createPlayer(id,p);
+    });
+});
+
+socket.on("playerJoin",p=>createPlayer(p.id,p));
+
+socket.on("playerMove",p=>{
+    createPlayer(p.id,p);
+
+    if(remotePlayers[p.id]) {
+        remotePlayers[p.id].position.set(
+            p.x,p.y-0.8,p.z
+        );
+    }
+});
+
+socket.on("playerLeave",id=>{
+    if(remotePlayers[id]) {
+        scene.remove(remotePlayers[id]);
+        delete remotePlayers[id];
+        updateCount();
+    }
+});
+
+socket.on("placeBlock",b=>{
+    addBlock(b.x,b.y,b.z,b.type);
+});
+
+socket.on("removeBlock",b=>{
+    removeBlock(b.x,b.y,b.z);
+});
+
+document.getElementById("play").onclick=()=>{
+    document.getElementById("menu").style.display="none";
+    playing=true;
+};
+
+const hotbar=document.getElementById("hotbar");
+
+colors.forEach((color,i)=>{
+    const slot=document.createElement("div");
+    slot.className="slot";
+    slot.style.background="#"+color.toString(16);
+    slot.onclick=()=>{
+        selected=i;
+        refreshSlots();
+    };
+    hotbar.appendChild(slot);
+});
+
+function refreshSlots(){
+    [...hotbar.children].forEach((el,i)=>{
+        el.classList.toggle("selected",i===selected);
+    });
+}
+
+refreshSlots();
+
+const raycaster=new THREE.Raycaster();
+
+function interact(place) {
+    if(!playing) return;
+
+    raycaster.setFromCamera(
+        new THREE.Vector2(0,0),camera
+    );
+
+    const hits=raycaster.intersectObjects(
+        [...world.values()]
+    );
+
+    if(!hits.length || hits[0].distance>6) return;
+
+    const hit=hits[0];
+    const b=hit.object.userData;
+
+    if(place) {
+        const n=hit.face.normal;
+
+        const block={
+            x:b.x+n.x,
+            y:b.y+n.y,
+            z:b.z+n.z,
+            type:selected
+        };
+
+        socket.emit("placeBlock",block);
+    } else {
+        socket.emit("removeBlock",{
+            x:b.x,y:b.y,z:b.z
+        });
+    }
+}
+
+document.getElementById("place").onclick=()=>{
+    interact(true);
+};
+
+document.getElementById("break").onclick=()=>{
+    interact(false);
+};
+
+document.getElementById("jump").onclick=()=>{
+    if(grounded) {
+        velocity=0.15;
+        grounded=false;
+    }
+};
+
+document.querySelectorAll("[data-key]").forEach(btn=>{
+    const k=btn.dataset.key;
+
+    btn.onpointerdown=e=>{
+        e.preventDefault();
+        btn.setPointerCapture(e.pointerId);
+        keys[k]=true;
+    };
+
+    btn.onpointerup=()=>keys[k]=false;
+    btn.onpointercancel=()=>keys[k]=false;
+});
+
+addEventListener("keydown",e=>{
+    keys[e.key.toLowerCase()]=true;
+
+    if(e.code==="Space" && grounded) {
+        velocity=0.15;
+        grounded=false;
+    }
+
+    if(e.key==="1") selected=0;
+    if(e.key==="2") selected=1;
+    if(e.key==="3") selected=2;
+    if(e.key==="4") selected=3;
+    if(e.key==="5") selected=4;
+
+    refreshSlots();
+});
+
+addEventListener("keyup",e=>{
+    keys[e.key.toLowerCase()]=false;
+});
+
+let dragging=false;
+let lastX=0,lastY=0;
+
+renderer.domElement.addEventListener(
+    "pointerdown",e=>{
+        if(!playing) return;
+
+        dragging=true;
+        lastX=e.clientX;
+        lastY=e.clientY;
+        renderer.domElement.setPointerCapture(e.pointerId);
+    }
+);
+
+renderer.domElement.addEventListener(
+    "pointermove",e=>{
+        if(!dragging) return;
+
+        yaw-=(e.clientX-lastX)*0.004;
+        pitch-=(e.clientY-lastY)*0.004;
+
+        pitch=Math.max(-1.5,Math.min(1.5,pitch));
+
+        camera.rotation.y=yaw;
+        camera.rotation.x=pitch;
+
+        lastX=e.clientX;
+        lastY=e.clientY;
+    }
+);
+
+renderer.domElement.addEventListener(
+    "pointerup",()=>dragging=false
+);
+
+renderer.domElement.addEventListener(
+    "pointercancel",()=>dragging=false
+);
+
+function solidAt(x,y,z){
+    return world.has(key(
+        Math.round(x),
+        Math.round(y),
+        Math.round(z)
+    ));
+}
+
+function canMove(x,y,z){
+    return !solidAt(x,y-0.6,z)
+        && !solidAt(x,y+0.2,z);
+}
+
+let last=performance.now();
+let network=0;
+
+function animate(now){
+    requestAnimationFrame(animate);
+
+    const dt=Math.min((now-last)/16.67,2);
+    last=now;
+
+    if(playing){
+        const speed=0.09*dt;
+        let forward=0;
+        let side=0;
+
+        if(keys.w) forward++;
+        if(keys.s) forward--;
+        if(keys.d) side++;
+        if(keys.a) side--;
+
+        const length=Math.hypot(forward,side)||1;
+
+        forward/=length;
+        side/=length;
+
+        const dx=(
+            -Math.sin(yaw)*forward+
+            Math.cos(yaw)*side
+        )*speed;
+
+        const dz=(
+            -Math.cos(yaw)*forward-
+            Math.sin(yaw)*side
+        )*speed;
+
+        const p=camera.position;
+
+        if(canMove(p.x+dx,p.y,p.z))
+            p.x+=dx;
+
+        if(canMove(p.x,p.y,p.z+dz))
+            p.z+=dz;
+
+        velocity-=0.008*dt;
+
+        const nextY=p.y+velocity*dt;
+
+        if(canMove(p.x,nextY,p.z)){
+            p.y=nextY;
+            grounded=false;
+        } else {
+            grounded=velocity<0;
+            velocity=0;
+        }
+
+        if(p.y<-20){
+            p.set(0,3,5);
+            velocity=0;
+        }
+
+        network++;
+
+        if(network%5===0){
+            socket.emit("move",{
+                x:p.x,y:p.y,z:p.z
+            });
+        }
+    }
+
+    renderer.render(scene,camera);
+}
+
+requestAnimationFrame(animate);
+
+addEventListener("resize",()=>{
+    camera.aspect=innerWidth/innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+
+</body>
+</html>
