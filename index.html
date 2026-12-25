@@ -1,0 +1,680 @@
+
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Voxel World</title>
+
+<style>
+*{box-sizing:border-box;touch-action:none}
+body{margin:0;overflow:hidden;background:#87bde9;font:15px system-ui;color:white}
+canvas{display:block}
+#hud{position:fixed;inset:0;pointer-events:none}
+#cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:26px;text-shadow:0 1px 3px black}
+#info{position:absolute;top:10px;left:10px;background:#17232bbd;padding:8px;border-radius:8px}
+#bar{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:4px;pointer-events:auto}
+button{color:white;background:#243440bd;border:1px solid #ffffff80;border-radius:9px;padding:10px;font:inherit;touch-action:none}
+#bar button{padding:7px;min-width:36px;font-size:12px}
+.sel{outline:2px solid #ffe083;background:#655a38!important}
+#pad{position:absolute;left:22px;bottom:75px;width:112px;height:112px;border:2px solid #ffffff80;border-radius:50%;background:#22334455;pointer-events:auto}
+#stick{position:absolute;left:36px;top:36px;width:36px;height:36px;background:#ffffffa0;border-radius:50%}
+#actions{position:absolute;right:12px;bottom:70px;display:grid;grid-template-columns:repeat(2,auto);gap:7px;pointer-events:auto}
+#help{position:fixed;inset:0;background:#101b28ed;display:grid;place-items:center;z-index:5;padding:20px}
+article{max-width:440px;background:#26394b;padding:24px;border-radius:18px}
+h1{margin:0 0 12px}
+p{line-height:1.5}
+#start{background:#377c55;width:100%;font-weight:bold}
+#aim{position:absolute;top:56%;left:50%;transform:translateX(-50%);text-shadow:1px 1px 4px black}
+@media(max-height:500px){
+#pad{bottom:56px;width:90px;height:90px}
+#stick{left:25px;top:25px}
+#actions{bottom:52px}
+#actions button{padding:7px}
+#bar{bottom:5px}
+}
+</style>
+</head>
+<body>
+
+<div id="hud">
+<div id="info"></div>
+<div id="cross">+</div>
+<div id="aim"></div>
+
+<div id="pad">
+<div id="stick"></div>
+</div>
+
+<div id="actions">
+<button id="break">Разбить</button>
+<button id="place">Поставить</button>
+<button id="pet">"питомец"</button>
+<button id="use">Открыть</button>
+<button id="jump">Прыжок</button>
+<button id="menu">Меню</button>
+</div>
+
+<div id="bar"></div>
+</div>
+
+<div id="help">
+<article>
+<h1>Voxel World</h1>
+<p>Исследуй мир, строй дома и гладь животных.</p>
+<p>Слева — движение, свайп по экрану — обзор. Выбери блок внизу.</p>
+<p>Для ласки наведи прицел на животное и удерживай кнопку. Двери и окна открываются кнопкой Открыть.</p>
+<button id="start">Играть</button>
+</article>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+
+<script>
+if(!window.THREE){
+document.querySelector('article').innerHTML='Проверь интернет и обнови страницу.';
+throw Error('Three.js unavailable');
+}
+
+const T=THREE;
+const scene=new T.Scene();
+const camera=new T.PerspectiveCamera(72,innerWidth/innerHeight,.05,110);
+const renderer=new T.WebGLRenderer({antialias:false});
+
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+document.body.prepend(renderer.domElement);
+
+scene.background=new T.Color(0x87bde9);
+scene.fog=new T.FogExp2(0x87bde9,.022);
+scene.add(camera);
+
+const sun=new T.DirectionalLight(0xffefd2,1.2);
+sun.position.set(20,35,10);
+scene.add(sun);
+
+const amb=new T.HemisphereLight(0xbddfff,0x75644b,.85);
+scene.add(amb);
+
+const names=['Трава','Земля','Дерево','Кирпич','Стекло','Факел','Листва','Доски'];
+const colors=[0x639f42,0x91603e,0x79502c,0xa84e39,0x9bd6e4,0xffb83f,0x397d38,0xc49a60,0x458bc5];
+
+const water=8,door=9;
+const geo=new T.BoxGeometry(1,1,1);
+
+const mats=colors.map((c,i)=>new T.MeshLambertMaterial({
+color:c,
+transparent:i===4||i===8,
+opacity:i===4?.42:i===8?.72:1
+}));
+
+mats.push(new T.MeshLambertMaterial({color:0x80502c}));
+
+for(let i=0;i<mats.length;i++){
+let c=document.createElement('canvas');
+c.width=c.height=16;
+let ctx=c.getContext('2d');
+
+ctx.fillStyle='#'+mats[i].color.getHexString();
+ctx.fillRect(0,0,16,16);
+
+for(let j=0;j<90;j++){
+ctx.fillStyle=j%2?'rgba(0,0,0,.10)':'rgba(255,255,255,.12)';
+ctx.fillRect((j*7+3)%16,(j*11+Math.floor(j/16))%16,2,2);
+}
+
+if(i===3||i===7){
+ctx.fillStyle='rgba(40,25,15,.3)';
+for(let y=0;y<16;y+=5){
+ctx.fillRect(0,y,16,1);
+if(i===3)ctx.fillRect(y%2?4:11,y,1,5);
+}
+}
+
+let tex=new T.CanvasTexture(c);
+tex.magFilter=T.NearestFilter;
+tex.colorSpace=T.SRGBColorSpace;
+mats[i].map=tex;
+mats[i].color.set(0xffffff);
+}
+
+const world=new Map();
+const key=(x,y,z)=>`${x},${y},${z}`;
+const put=(x,y,z,t)=>world.set(key(x,y,z),t);
+
+let seed=41;
+function rand(){
+seed=(seed*1664525+1013904223)>>>0;
+return seed/4294967296;
+}
+
+function height(x,z){
+return Math.floor(2*Math.sin(x*.15)+1.4*Math.cos(z*.18));
+}
+
+for(let x=-28;x<=28;x++){
+for(let z=-28;z<=28;z++){
+let h=height(x,z);
+
+for(let y=-5;y<=h;y++){
+put(x,y,z,y===h?0:1);
+}
+
+if(x>9&&x<20&&z>1&&z<17){
+put(x,h,z,water);
+}else if(rand()<.022&&Math.abs(x)>4&&Math.abs(z)>4){
+for(let y=1;y<=4;y++)put(x,h+y,z,2);
+
+for(let a=-2;a<=2;a++)
+for(let b=-2;b<=2;b++)
+for(let c=3;c<=5;c++){
+if(Math.abs(a)+Math.abs(b)+(c===5?1:0)<4)
+put(x+a,h+c,z+b,6);
+}
+}
+}
+}
+
+let houseY=height(0,-8)+1;
+
+for(let x=-3;x<=3;x++){
+for(let z=-11;z<=-5;z++){
+put(x,houseY-1,z,7);
+
+for(let y=0;y<4;y++){
+if(Math.abs(x)===3||z===-11||z===-5){
+if(z===-5&&x===0&&y<2)continue;
+put(x,houseY+y,z,
+(y===1&&(Math.abs(x)===3||z===-5)&&x!==0)?4:3);
+}
+}
+
+put(x,houseY+4,z,7);
+}
+}
+
+put(0,houseY,-5,9);
+put(0,houseY+1,-5,9);
+put(2,houseY+1,-6,5);
+
+let meshes=[],lights=[];
+const dummy=new T.Object3D();
+
+function rebuild(){
+for(const m of meshes){
+scene.remove(m);
+m.dispose();
+}
+
+meshes=[];
+
+for(const l of lights)scene.remove(l);
+lights=[];
+
+let groups=Array.from({length:10},()=>[]);
+
+for(const [k,t] of world){
+let [x,y,z]=k.split(',').map(Number);
+
+if(t!==8&&t!==9&&t!==5&&
+[[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1]]
+.every(([a,b,c])=>world.has(key(x+a,y+b,z+c))))continue;
+
+groups[t].push([x,y,z]);
+
+if(t===5&&lights.length<12){
+let l=new T.PointLight(0xffa43a,3,9);
+l.position.set(x,y+.5,z);
+scene.add(l);
+lights.push(l);
+}
+}
+
+groups.forEach((arr,t)=>{
+if(!arr.length)return;
+
+let m=new T.InstancedMesh(geo,mats[t],arr.length);
+m.userData.cells=arr;
+
+arr.forEach(([x,y,z],i)=>{
+dummy.position.set(x,y,z);
+dummy.scale.set(
+t===9?.85:t===5?.22:1,
+t===5?.8:1,
+t===9?.18:t===5?.22:1
+);
+dummy.updateMatrix();
+m.setMatrixAt(i,dummy.matrix);
+});
+
+scene.add(m);
+meshes.push(m);
+});
+}
+
+rebuild();
+
+const animals=[];
+
+function part(g,x,y,z,a,b,c,color){
+let m=new T.Mesh(geo,new T.MeshLambertMaterial({color}));
+m.position.set(x,y,z);
+m.scale.set(a,b,c);
+g.add(m);
+return m;
+}
+
+function animal(type,x,z){
+let g=new T.Group();
+let body=type===0?0x805536:type===1?0xe8a1a0:0xe6e1d3;
+
+part(g,0,.85,0,1.25,.8,.75,body);
+part(g,.7,1.05,0,.65,.65,.65,body);
+part(g,1.04,.92,0,.25,.3,.5,type===1?0xc7777c:0x9a8170);
+
+for(let a of [-.4,.4])
+for(let b of [-.25,.25])
+part(g,a,.3,b,.2,.6,.2,0x514339);
+
+for(let b of [-.23,.23])
+part(g,.99,1.19,b,.09,.1,.09,0x191919);
+
+if(type===0)
+for(let b of [-.25,.25])
+part(g,.65,1.48,b,.15,.25,.15,0xd4c3a0);
+
+g.position.set(x,height(x,z)+.5,z);
+scene.add(g);
+
+animals.push({g,type,dir:rand()*6.28,turn:0});
+}
+
+for(let i=0;i<15;i++)
+animal(i%3,-12+rand()*24,-17+rand()*25);
+
+const hand=new T.Group();
+camera.add(hand);
+
+function arm(x,y,z,a,b,c){
+part(hand,x,y,z,a,b,c,0xc99570);
+}
+
+arm(0,-.55,-.65,.22,.2,.9);
+arm(0,-.48,-1.15,.28,.18,.3);
+
+const left=new T.Group(),right=new T.Group();
+camera.add(left,right);
+
+part(left,-.65,-.65,-.75,.22,.25,.6,0xc99570);
+part(right,.65,-.65,-.75,.22,.25,.6,0xc99570);
+
+hand.visible=false;
+
+const outline=new T.LineSegments(
+new T.EdgesGeometry(geo),
+new T.LineBasicMaterial({color:0xffffff})
+);
+
+outline.scale.setScalar(1.015);
+scene.add(outline);
+
+const ray=new T.Raycaster();
+
+let target=null,petTarget=null,petting=false,active=false;
+let selected=0,yaw=0,pitch=0,px=0,pz=4;
+let py=height(0,4)+2.15,vy=0,ground=false;
+let joyX=0,joyY=0,clock=0,petPhase=0;
+
+const keys={};
+
+function aim(){
+ray.setFromCamera({x:0,y:0},camera);
+ray.far=6;
+
+let hits=ray.intersectObjects(meshes,false);
+let ah=ray.intersectObjects(animals.map(a=>a.g),true);
+let h=hits[0],a=ah[0];
+
+petTarget=null;
+
+if(a&&(!h||a.distance<h.distance)){
+petTarget=animals.find(q=>{
+let p=a.object;
+while(p.parent&&p.parent!==scene)p=p.parent;
+return p===q.g;
+});
+}
+
+target=h&&(!a||h.distance<a.distance)?
+{hit:h,cell:h.object.userData.cells[h.instanceId]}:null;
+
+outline.visible=!!target;
+if(target)outline.position.set(...target.cell);
+
+document.getElementById('aim').textContent=
+petTarget?['Корова','Свинья','Овца'][petTarget.type]:'';
+
+if(petting&&!petTarget)petting=false;
+}
+
+function act(type){
+if(!active)return;
+aim();
+
+if(type==='pet'){
+petting=!!petTarget;
+return;
+}
+
+if(!target)return;
+
+let [x,y,z]=target.cell,t=world.get(key(x,y,z));
+
+if(type==='use'){
+if(t===9){
+for(let j=0;j<2;j++){
+let k=key(x,y+j,z);
+if(world.get(k)===9)world.delete(k);
+else if(!world.has(k))put(x,y+j,z,9);
+}
+rebuild();
+}else if(t===4){
+world.delete(key(x,y,z));
+rebuild();
+}
+return;
+}
+
+if(type==='break'){
+world.delete(key(x,y,z));
+rebuild();
+}
+
+if(type==='place'){
+let n=target.hit.face.normal;
+let a=x+Math.round(n.x);
+let b=y+Math.round(n.y);
+let c=z+Math.round(n.z);
+
+if(!world.has(key(a,b,c))&&Math.hypot(a-px,c-pz)>1){
+put(a,b,c,selected);
+rebuild();
+}
+}
+}
+
+const bar=document.getElementById('bar');
+
+names.forEach((n,i)=>{
+let b=document.createElement('button');
+b.textContent=n;
+
+b.onclick=()=>{
+selected=i;
+[...bar.children].forEach((q,j)=>q.classList.toggle('sel',j===i));
+};
+
+bar.append(b);
+});
+
+bar.children[0].classList.add('sel');
+
+for(let id of ['break','place','use']){
+document.getElementById(id).onpointerdown=e=>{
+e.preventDefault();
+act(id);
+};
+}
+
+const pet=document.getElementById('pet');
+
+pet.onpointerdown=e=>{
+e.preventDefault();
+pet.setPointerCapture(e.pointerId);
+act('pet');
+};
+
+pet.onpointerup=pet.onpointercancel=()=>petting=false;
+
+document.getElementById('jump').onpointerdown=()=>{
+if(ground){
+vy=6;
+ground=false;
+}
+};
+
+let pad=document.getElementById('pad');
+let stick=document.getElementById('stick');
+let padId=null;
+
+function movePad(e){
+let r=pad.getBoundingClientRect();
+let x=e.clientX-r.left-r.width/2;
+let y=e.clientY-r.top-r.height/2;
+let d=Math.max(1,Math.hypot(x,y)/(r.width*.34));
+
+joyX=x/d/(r.width*.34);
+joyY=y/d/(r.width*.34);
+stick.style.transform=`translate(${x/d}px,${y/d}px)`;
+}
+
+pad.onpointerdown=e=>{
+padId=e.pointerId;
+pad.setPointerCapture(padId);
+movePad(e);
+};
+
+pad.onpointermove=e=>{
+if(e.pointerId===padId)movePad(e);
+};
+
+pad.onpointerup=pad.onpointercancel=()=>{
+padId=null;
+joyX=joyY=0;
+stick.style.transform='';
+};
+
+let look=null,lx=0,ly=0;
+
+renderer.domElement.onpointerdown=e=>{
+if(!active)return;
+
+if(e.pointerType==='mouse'){
+if(document.pointerLockElement!==renderer.domElement){
+renderer.domElement.requestPointerLock?.();
+return;
+}
+act(e.button===2?'place':'break');
+return;
+}
+
+look=e.pointerId;
+lx=e.clientX;
+ly=e.clientY;
+renderer.domElement.setPointerCapture(look);
+};
+
+renderer.domElement.onpointermove=e=>{
+if(e.pointerId===look){
+yaw-=(e.clientX-lx)*.005;
+pitch=Math.max(-1.5,Math.min(1.5,pitch-(e.clientY-ly)*.005));
+lx=e.clientX;
+ly=e.clientY;
+}
+};
+
+renderer.domElement.onpointerup=
+renderer.domElement.onpointercancel=()=>look=null;
+
+document.onmousemove=e=>{
+if(document.pointerLockElement===renderer.domElement){
+yaw-=e.movementX*.0025;
+pitch=Math.max(-1.5,Math.min(1.5,pitch-e.movementY*.0025));
+}
+};
+
+document.oncontextmenu=e=>e.preventDefault();
+
+document.onkeydown=e=>{
+keys[e.code]=true;
+
+if(e.code==='Space'){
+e.preventDefault();
+if(ground){vy=6;ground=false;}
+}
+
+if(e.code==='KeyE')act('use');
+if(e.code==='KeyF')act('pet');
+
+if(e.code.startsWith('Digit')){
+let i=+e.code.slice(5)-1;
+if(i>=0&&i<8)bar.children[i].click();
+}
+};
+
+document.onkeyup=e=>{
+keys[e.code]=false;
+if(e.code==='KeyF')petting=false;
+};
+
+const help=document.getElementById('help');
+
+document.getElementById('start').onclick=()=>{
+active=true;
+help.style.display='none';
+};
+
+document.getElementById('menu').onclick=()=>{
+active=false;
+petting=false;
+help.style.display='grid';
+document.exitPointerLock?.();
+};
+
+function solid(x,y,z){
+let t=world.get(key(Math.round(x),Math.round(y),Math.round(z)));
+return t!==undefined&&t!==water&&t!==5&&t!==9;
+}
+
+function blocked(x,y,z){
+for(let dx of [-.27,.27])
+for(let dz of [-.27,.27])
+for(let dy of [-1.5,-.65,.1])
+if(solid(x+dx,y+dy,z+dz))return true;
+
+return false;
+}
+
+let last=performance.now();
+
+function frame(now){
+requestAnimationFrame(frame);
+
+let dt=Math.min(.05,(now-last)/1000);
+last=now;
+
+if(active){
+clock+=dt;
+
+let f=(keys.KeyW?1:0)-(keys.KeyS?1:0)-joyY;
+let s=(keys.KeyD?1:0)-(keys.KeyA?1:0)+joyX;
+let norm=Math.max(1,Math.hypot(f,s));
+
+let dx=(Math.cos(yaw)*s-Math.sin(yaw)*f)*4*dt/norm;
+let dz=(-Math.sin(yaw)*s-Math.cos(yaw)*f)*4*dt/norm;
+
+if(!blocked(px+dx,py,pz))px+=dx;
+if(!blocked(px,py,pz+dz))pz+=dz;
+
+px=Math.max(-27,Math.min(27,px));
+pz=Math.max(-27,Math.min(27,pz));
+
+vy-=16*dt;
+let ny=py+vy*dt;
+
+if(!blocked(px,ny,pz)){
+py=ny;
+ground=false;
+}else{
+ground=vy<0;
+vy=0;
+}
+
+if(py<-12){
+px=0;
+pz=4;
+py=height(0,4)+3;
+vy=0;
+}
+
+camera.rotation.order='YXZ';
+camera.rotation.set(pitch,yaw,0);
+camera.position.set(px,py,pz);
+
+aim();
+
+if(petting&&petTarget){
+petPhase+=dt*3;
+camera.position.x+=Math.sin(petPhase)*Math.sin(yaw)*.12;
+camera.position.z+=Math.sin(petPhase)*Math.cos(yaw)*.12;
+}
+
+hand.visible=petting&&!!petTarget;
+
+for(const a of animals){
+let dist=a.g.position.distanceTo(camera.position);
+
+if(a===petTarget||dist<1.6)continue;
+
+a.turn-=dt;
+
+if(a.turn<=0){
+a.dir=rand()*6.28;
+a.turn=2+rand()*5;
+}
+
+let x=a.g.position.x+Math.sin(a.dir)*dt*.55;
+let z=a.g.position.z+Math.cos(a.dir)*dt*.55;
+let h=height(x,z)+.5;
+
+if(Math.abs(x)<27&&Math.abs(z)<27&&
+!solid(x,h+.5,z)&&
+world.get(key(Math.round(x),Math.round(h-.5),Math.round(z)))!==water){
+
+a.g.position.set(x,h,z);
+a.g.rotation.y=a.dir-Math.PI/2;
+
+}else a.turn=0;
+}
+
+let day=(Math.sin(clock/45)+1)/2;
+
+sun.intensity=.12+day*1.25;
+amb.intensity=.25+day*.65;
+
+let sky=new T.Color().setRGB(
+.035+.48*day,
+.06+.65*day,
+.13+.75*day
+);
+
+scene.background=sky;
+scene.fog.color.copy(sky);
+
+document.getElementById('info').textContent=
+(day>.4?'День':'Ночь')+' · '+names[selected];
+}
+
+renderer.render(scene,camera);
+}
+
+requestAnimationFrame(frame);
+
+window.onresize=()=>{
+camera.aspect=innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+};
+</script>
+</body>
+</html>
